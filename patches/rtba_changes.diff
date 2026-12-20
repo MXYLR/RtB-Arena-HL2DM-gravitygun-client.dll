@@ -1,0 +1,364 @@
+--- a/game/client/c_baseplayer.cpp
++++ b/game/client/c_baseplayer.cpp
+@@ -3640,11 +3640,121 @@
+ }
+ static ConCommand soundscape_dumpclient("soundscape_dumpclient", CC_DumpClientSoundscapeData, "Dumps the client's soundscape data.\n", FCVAR_CHEAT);
+ 
++// RTBA-PHYS-SWAP-BEGIN
++// phys_swap with HL2DM semantics, implemented entirely on the client. While
++// the physcannon is active, queue a switch to the previous weapon; a second
++// call in the same bind (phys_swap;phys_swap) queues the switch back, whose
++// Deploy() clears the punt/drop locks. CInput::CreateMove emits one queued
++// selection per usercmd because the client latches only one per command.
++//
++// The engine reruns the whole binding with its leading '+' turned into '-'
++// when the key goes up, so phys_swap also runs on release. HL2DM's phys_swap
++// ForceDrops whatever the cannon holds each time it runs, so the release rerun
++// must drop a held object; the client cannot do that directly, only by
++// synthesizing the cannon's attack2 drop press (in_main.cpp, DEF/TICK/
++// SUPPRESS blocks).
++//
++// Each queued pair records whether the physcannon was holding an object when
++// the bind ran. Only a drop dance needs the switch-back frame to ignore a
++// still-held attack2; otherwise its grab branch would pick the object right
++// back up.
++extern void RTBA_PhysSwapQueueSelect( int nWeaponEntIndex, bool bCannonHolding );
++extern bool RTBA_PhysSwapAttackHeld( void );
++extern void RTBA_PhysSwapArmReleaseDrop( void );
++extern void RTBA_PhysSwapCancelReleaseDrop( void );
++// Defined in game/shared/hl2mp/weapon_physcannon.cpp (CLIENT_DLL): there the
++// class is in scope; including its header here would drag in hl2mp player
++// types that this translation unit never defines.
++extern bool RTBA_PhysCannonHolding( C_BaseCombatWeapon *pWeapon );
++
+ CON_COMMAND( phys_swap, "quickly switch to gravgun" )
+ {
+-	// this command is basically just a proxy
+-	engine->ClientCmd_Unrestricted( "use weapon_physcannon" );
++	C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
++	if ( !pPlayer )
++		return;
++
++	C_BaseCombatWeapon *pCannon = pPlayer->Weapon_OwnsThisType( "weapon_physcannon" );
++	if ( !pCannon )
++		return;
++
++	// Not the active weapon: same as the old proxy, just select it.
++	if ( pPlayer->GetActiveWeapon() != pCannon )
++	{
++		input->MakeWeaponSelection( pCannon );
++		return;
++	}
++
++	if ( !RTBA_PhysSwapAttackHeld() )
++	{
++		// Key-up rerun of the binding. Cancel the swap-back `use` picked and
++		// arm the release drop; CreateMove re-sends the cannon's own attack2
++		// drop press until the server accepts it. With nothing held the state
++		// machine finds no handle and does nothing.
++		input->MakeWeaponSelection( pCannon );
++		RTBA_PhysSwapArmReleaseDrop();
++		return;
++	}
++
++	// A real press cancels any release drop still being retried.
++	RTBA_PhysSwapCancelReleaseDrop();
++
++	// m_hAttachedObject is networked; NULL means the cannon holds nothing.
++	bool bHolding = RTBA_PhysCannonHolding( pCannon );
++
++	C_BaseCombatWeapon *pLast = pPlayer->GetLastWeapon();
++	RTBA_PhysSwapQueueSelect( ( pLast && pLast != pCannon ) ? pLast->entindex() : 0, bHolding );
++}
++// RTBA-PHYS-SWAP-END
++
++//-----------------------------------------------------------------------------
++// RTBA-USECYCLE-BEGIN
++// Cycle to the next weapon in the argument list that the player owns and can
++// deploy. Starts from the active weapon when it is listed, walks forward, and
++// skips empty weapons unless they are flagged ITEM_FLAG_SELECTONEMPTY. When no
++// other listed weapon is selectable, stay put instead of falling back.
++//-----------------------------------------------------------------------------
++CON_COMMAND( usecycle, "Cycle to the next owned weapon among the listed ones\t\nArguments: <weapon_name> [weapon_name ...]" )
++{
++	C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
++	if ( !pPlayer || args.ArgC() < 2 )
++		return;
++
++	if ( pPlayer->GetObserverMode() != OBS_MODE_NONE )
++		return;
++
++	C_BaseCombatWeapon *pActive = pPlayer->GetActiveWeapon();
++	const int nCount = args.ArgC() - 1;
++
++	int iStart = -1;
++	for ( int i = 0; i < nCount; ++i )
++	{
++		if ( pActive && FStrEq( pActive->GetName(), args[i + 1] ) )
++		{
++			iStart = i;
++			break;
++		}
++	}
++
++	for ( int k = 1; k <= nCount; ++k )
++	{
++		const char *pszName = args[((iStart + k) % nCount) + 1];
++		C_BaseCombatWeapon *pWeapon = pPlayer->Weapon_OwnsThisType( pszName );
++		if ( !pWeapon || pWeapon == pActive )
++			continue;
++		if ( !pWeapon->HasAnyAmmo() && !pPlayer->GetAmmoCount( pWeapon->GetPrimaryAmmoType() ) &&
++			!( pWeapon->GetWeaponFlags() & ITEM_FLAG_SELECTONEMPTY ) )
++			continue;
++		if ( !pWeapon->CanDeploy() )
++			continue;
++		if ( pActive && !pActive->CanHolster() )
++			return;
++
++		engine->ClientCmd_Unrestricted( "cancelselect" );
++		input->MakeWeaponSelection( pWeapon );
++		return;
++	}
+ }
++// RTBA-USECYCLE-END
+ 
+ CON_COMMAND( use, "Use a particular weapon\t\nArguments: <weapon_name> <should_swap_back>" )
+ {
+--- a/game/client/in_main.cpp
++++ b/game/client/in_main.cpp
+@@ -987,6 +987,91 @@
+ 
+ //-----------------------------------------------------------------------------
+ // Purpose: 
++// RTBA-PHYS-SWAP-DEF-BEGIN
++// phys_swap (c_baseplayer.cpp) cannot switch away and back inside one usercmd:
++// CInput stores a single pending weapon selection and CreateMove clears it.
++// Queue the selections instead and emit one per command, after the usercmd
++// that carried the drop/launch button has gone out.
++static CUtlVector<int> s_PhysSwapQueue;
++// 1 if the physcannon was holding an object when that selection was queued.
++static CUtlVector<int> s_PhysSwapQueueHolding;
++static bool s_bPhysSwapHoldNextSelect = false;
++// Set when the switch-back of a drop dance is emitted while attack2 is still
++// held: keep the held bit out of cmd->buttons until the physical key goes up.
++static bool s_bPhysSwapSuppressAttack2 = false;
++static int s_nPhysSwapPairFrame = -1;
++
++// Release drop. The client has no ForceDrop, so CreateMove synthesizes the
++// cannon's attack2 drop press. A grab sets m_flNextSecondaryAttack for 0.5 s
++// and SecondaryAttack() bails until it expires, so the press has to be re-sent.
++// State: -1 idle, 0 waiting for the networked m_hAttachedObject to confirm a
++// grab, 1 firing alternating attack2 presses until the handle clears.
++static int s_nPhysSwapDropState = -1;
++static bool s_bPhysSwapDropEmitOn = false;
++static float s_flPhysSwapDropWaitUntil = 0.0f;
++static float s_flPhysSwapDropFireUntil = 0.0f;
++
++extern bool RTBA_PhysCannonHolding( C_BaseCombatWeapon *pWeapon );
++
++// True while the calling bind still has its +attack/+attack2 key down. The
++// engine reruns the whole bind with a leading '-' on release, so this tells a
++// real press from that rerun.
++bool RTBA_PhysSwapAttackHeld( void )
++{
++	return ( ( in_attack.state & 1 ) || ( in_attack2.state & 1 ) ) != 0;
++}
++
++// Key-up rerun: ask CreateMove to drop whatever the cannon holds. Arming even
++// before m_hAttachedObject has arrived client-side; the waiting state sends no
++// press, so an empty cannon never fires one.
++void RTBA_PhysSwapArmReleaseDrop( void )
++{
++	if ( s_nPhysSwapDropState >= 0 )
++		return;
++	s_nPhysSwapDropState = 0;
++	s_bPhysSwapDropEmitOn = false;
++	s_flPhysSwapDropWaitUntil = gpGlobals->realtime + 0.4f;
++}
++
++void RTBA_PhysSwapCancelReleaseDrop( void )
++{
++	s_nPhysSwapDropState = -1;
++}
++
++void RTBA_PhysSwapQueueSelect( int nWeaponEntIndex, bool bCannonHolding )
++{
++	// Same bind, second phys_swap: come back to the physcannon. A press on a
++	// later frame starts a fresh pair even if the previous one is still queued.
++	bool bSameBind = ( s_PhysSwapQueue.Count() > 0 && s_PhysSwapQueue.Tail() != 0 &&
++		s_nPhysSwapPairFrame == gpGlobals->framecount );
++
++	if ( !bSameBind )
++	{
++		// First call: go to the previous weapon ( -1 if there is none ).
++		s_PhysSwapQueue.AddToTail( nWeaponEntIndex > 0 ? nWeaponEntIndex : -1 );
++		s_nPhysSwapPairFrame = gpGlobals->framecount;
++		s_bPhysSwapHoldNextSelect = true;
++	}
++	else
++	{
++		s_PhysSwapQueue.AddToTail( 0 );
++	}
++	s_PhysSwapQueueHolding.AddToTail( bCannonHolding ? 1 : 0 );
++}
++
++// Queue a complete switch-away/switch-back pair. Its deploy clears the locks
++// the drop press just set, so an immediate re-grab works like HL2DM's
++// ForceDrop, which leaves no lock behind.
++void RTBA_PhysSwapQueueBackAndForth( int nWeaponEntIndex )
++{
++	s_PhysSwapQueue.AddToTail( nWeaponEntIndex > 0 ? nWeaponEntIndex : -1 );
++	s_PhysSwapQueueHolding.AddToTail( 0 );
++	s_PhysSwapQueue.AddToTail( 0 );
++	s_PhysSwapQueueHolding.AddToTail( 0 );
++	s_bPhysSwapHoldNextSelect = true;
++}
++// RTBA-PHYS-SWAP-DEF-END
++
+ // Input  : *weapon - 
+ //-----------------------------------------------------------------------------
+ void CInput::MakeWeaponSelection( C_BaseCombatWeapon *weapon )
+@@ -1171,6 +1256,48 @@
+ 	cmd->impulse = in_impulse;
+ 	in_impulse = 0;
+ 
++	// RTBA-PHYS-SWAP-TICK-BEGIN
++	// Emit at most one queued phys_swap selection per usercmd. The first
++	// CreateMove after arming is skipped so the drop/launch command goes out
++	// alone; the switch-away and switch-back then follow on later commands.
++	if ( s_bPhysSwapHoldNextSelect )
++	{
++		s_bPhysSwapHoldNextSelect = false;
++	}
++	else if ( s_PhysSwapQueue.Count() > 0 )
++	{
++		int nSelect = s_PhysSwapQueue[0];
++		bool bCannonHeld = ( s_PhysSwapQueueHolding.Count() > 0 && s_PhysSwapQueueHolding[0] != 0 );
++		s_PhysSwapQueue.Remove( 0 );
++		if ( s_PhysSwapQueueHolding.Count() > 0 )
++			s_PhysSwapQueueHolding.Remove( 0 );
++
++		C_BaseCombatWeapon *pWeapon = NULL;
++		C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
++		if ( nSelect > 0 )
++		{
++			pWeapon = dynamic_cast<C_BaseCombatWeapon *>( C_BaseEntity::Instance( nSelect ) );
++			if ( !pWeapon && pPlayer )
++				pWeapon = pPlayer->GetLastWeapon();
++		}
++		else if ( nSelect == 0 && pPlayer )
++		{
++			pWeapon = pPlayer->Weapon_OwnsThisType( "weapon_physcannon" );
++		}
++
++		if ( pWeapon )
++		{
++			m_hSelectedWeapon = pWeapon;
++
++			// Switch-back of a drop dance with attack2 still held: Deploy()
++			// cleared the drop locks and the held button would grab the
++			// object again. Hide it until the key is actually released.
++			if ( nSelect == 0 && bCannonHeld && ( in_attack2.state & 1 ) )
++				s_bPhysSwapSuppressAttack2 = true;
++		}
++	}
++	// RTBA-PHYS-SWAP-TICK-END
++
+ 	// Latch and clear weapon selection
+ 	if ( m_hSelectedWeapon != NULL )
+ 	{
+@@ -1199,6 +1326,73 @@
+ 	cmd->buttons = GetButtonBits( 1 );
+ #endif
+ 
++	// RTBA-PHYS-SWAP-SUPPRESS-BEGIN
++	// Release drop: re-send the attack2 press edge until the server's
++	// post-grab lock (m_flNextSecondaryAttack, 0.5 s) has expired and the
++	// cannon's drop branch ran. A grab is only acted on once the networked
++	// m_hAttachedObject says something is actually held, so an empty cannon
++	// never fires a press.
++	if ( s_nPhysSwapDropState >= 0 )
++	{
++		C_BasePlayer *pDropPlayer = C_BasePlayer::GetLocalPlayer();
++		C_BaseCombatWeapon *pDropCannon = pDropPlayer ? pDropPlayer->Weapon_OwnsThisType( "weapon_physcannon" ) : NULL;
++		bool bDropCannonActive = ( pDropPlayer && pDropCannon && pDropPlayer->GetActiveWeapon() == pDropCannon );
++		bool bDropHolding = ( pDropCannon && RTBA_PhysCannonHolding( pDropCannon ) );
++		float flDropNow = gpGlobals->realtime;
++
++		if ( s_nPhysSwapDropState == 0 )
++		{
++			if ( bDropCannonActive && bDropHolding )
++			{
++				s_nPhysSwapDropState = 1;
++				s_bPhysSwapDropEmitOn = true;
++				s_flPhysSwapDropFireUntil = flDropNow + 0.8f;
++			}
++			else if ( !bDropCannonActive || flDropNow >= s_flPhysSwapDropWaitUntil )
++			{
++				s_nPhysSwapDropState = -1;
++			}
++		}
++		else if ( !bDropCannonActive )
++		{
++			s_nPhysSwapDropState = -1;
++		}
++		else if ( !bDropHolding )
++		{
++			// The server took a drop press. Clear the locks it set with the
++			// usual switch-away/back so an immediate re-grab works.
++			C_BaseCombatWeapon *pDropLast = pDropPlayer->GetLastWeapon();
++			RTBA_PhysSwapQueueBackAndForth( ( pDropLast && pDropLast != pDropCannon ) ? pDropLast->entindex() : 0 );
++			s_nPhysSwapDropState = -1;
++		}
++		else if ( flDropNow >= s_flPhysSwapDropFireUntil )
++		{
++			s_nPhysSwapDropState = -1;
++		}
++		else
++		{
++			// Alternate 1/0: each 1 after a 0 is a fresh press edge, and the
++			// 0 clears the server's attack2 debounce. Presses during the lock
++			// are ignored by SecondaryAttack()'s early return.
++			if ( s_bPhysSwapDropEmitOn )
++				cmd->buttons |= IN_ATTACK2;
++			else
++				cmd->buttons &= ~IN_ATTACK2;
++			s_bPhysSwapDropEmitOn = !s_bPhysSwapDropEmitOn;
++		}
++	}
++	// The switch-back Deploy() clears the physcannon attack locks; if attack2
++	// is still held the server would re-grab the object that was just dropped
++	// (the grab branch needs no press edge). Keep the held bit off the wire
++	// until the physical key goes up, so releasing the key ends the press.
++	if ( s_bPhysSwapSuppressAttack2 )
++	{
++		cmd->buttons &= ~IN_ATTACK2;
++		if ( ( in_attack2.state & 1 ) == 0 )
++			s_bPhysSwapSuppressAttack2 = false;
++	}
++	// RTBA-PHYS-SWAP-SUPPRESS-END
++
+ 	// Using joystick?
+ #ifdef SIXENSE
+ 	if ( in_joystick.GetInt() || g_pSixenseInput->IsEnabled() )
+--- a/game/shared/hl2mp/weapon_physcannon.cpp
++++ b/game/shared/hl2mp/weapon_physcannon.cpp
+@@ -4810,3 +4810,18 @@
+ DECLARE_CLIENT_EFFECT( "PhyscannonImpact", CallbackPhyscannonImpact );
+ 
+ #endif
++
++
++
++
++// RTBA-PHYS-SWAP-HOLD-BEGIN
++// Client-side query used by phys_swap (game/client/c_baseplayer.cpp): does the
++// physcannon currently hold an object? m_hAttachedObject is networked, so the
++// client knows. It lives here because this file has the class in scope.
++#ifdef CLIENT_DLL
++bool RTBA_PhysCannonHolding( CBaseCombatWeapon *pWeapon )
++{
++	return pWeapon && ( static_cast<CWeaponPhysCannon *>( pWeapon )->m_hAttachedObject.Get() != NULL );
++}
++#endif
++// RTBA-PHYS-SWAP-HOLD-END
