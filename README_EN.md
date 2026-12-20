@@ -48,14 +48,16 @@ A client patch that brings the **Half-Life 2: Deathmatch** gravity gun feel back
 ./patches/rtba_deploy.sh revert   # restore stock
 ```
 
-### Recommended binds (same macro as HL2DM)
+### Example binds (same macro as HL2DM; not defaults — bind them yourself)
+
+> The `bind "e"` / `bind "9"` lines below are the **author's local custom binds**, not Arena or HL2DM defaults. Other machines do not have them; bind them yourself in the console or `autoexec.cfg`. Stock Arena only ships `bind "g" "phys_swap"` at `cfg/config_default.cfg:39`.
 
 ```
 bind "e" "+attack2;use weapon_physcannon;phys_swap;phys_swap"
 bind "9" "+attack;use weapon_physcannon;phys_swap;phys_swap"
 ```
 
-`usecycle` examples (from the active weapon, cycle forward to the next owned, deployable weapon):
+`usecycle` examples (also not default binds — assign your own keys; from the active weapon, cycle forward to the next owned, deployable weapon):
 
 ```
 bind "MWHEELUP"   "usecycle weapon_crowbar weapon_physcannon"
@@ -113,7 +115,7 @@ bool RTBA_PhysCannonHolding( CBaseCombatWeapon *pWeapon )
 
 ### Behaviour and known limitations
 
-- Hold E (the macro's `+attack2`) to keep an object held; **release E to drop it**. The left-click variant of the macro (`+attack`) gives the HL2DM-style grab → launch → switch-back.
+- Hold the bound key (the author binds E; the macro is `+attack2`) to keep an object held; **release it to drop**. The left-click variant of the macro (`+attack`) gives the HL2DM-style grab → launch → switch-back.
 - On the switch-back frame a still-held attack2 is suppressed, so the just-dropped object is not grabbed again.
 - **Where it is not exactly HL2DM** (inherent to a client-only patch):
   - `m_hAttachedObject` is a networked field, so the holding check lags by about 1 RTT;
@@ -221,7 +223,7 @@ CON_COMMAND( phys_swap, "quickly switch to gravgun" )
 
 This yields 3 observable differences:
 
-1. **No ForceDrop**: in HL2DM every `phys_swap` while the cannon is active calls `PhysCannonForceDrop()`. When E is released the whole bind is replayed with `-attack2`, so `phys_swap` fires at key-up → ForceDrop + `SelectLastItem` — that is the "release to drop". Arena's proxy only selects a weapon; `CanHolster` returns false while holding and `Holster` refuses too, so selection commands alone cannot drop the object.
+1. **No ForceDrop**: in HL2DM every `phys_swap` while the cannon is active calls `PhysCannonForceDrop()`. When the bound key is released the whole bind is replayed with `-attack2`, so `phys_swap` fires at key-up → ForceDrop + `SelectLastItem` — that is the "release to drop". Arena's proxy only selects a weapon; `CanHolster` returns false while holding and `Holster` refuses too, so selection commands alone cannot drop the object.
 2. **Different `use` semantics**: HL2DM's `use <weapon>` goes through `SelectItem`; when it is already the active weapon, `Weapon_ShouldSelectItem()` (`pWeapon != GetActiveWeapon()`) fails → **no-op**. Arena's `use` defaults to `should_swap_back=1` and switches to the last weapon when the target is active.
 3. **The client consumes only one weapon selection per usercmd**: `CInput::MakeWeaponSelection` writes a single `m_hSelectedWeapon` which `CreateMove` takes once per frame; two or three selections in one bind (`cancelselect; use A; use B`) overwrite/collapse. In HL2DM `phys_swap;phys_swap` runs as two server commands in order, so HL2DM's yo-yo switch (first switches away, second switches back and triggers `Deploy()` to clear the locks) works naturally; the client proxy either switches once or drops a selection.
 
@@ -230,7 +232,7 @@ This yields 3 observable differences:
 1. **Delete** `CON_COMMAND( phys_swap, "quickly switch to gravgun" )` from `game/client/c_baseplayer.cpp` (otherwise the client intercepts the command and it never reaches the server).
 2. Add HL2DM's `CC_Player_PhysSwap` + `ConCommand phys_swap` verbatim (code above) to `game/server/hl2mp/hl2mp_player.cpp` (or any server TU compiled into `server_hl2mp.vpc`, in the `GAME_DLL` area).
    - All required symbols exist in the Arena server: `UTIL_GetCommandClient()` (`server/player.h` / `player.cpp`), `PhysCannonForceDrop()` (`shared/hl2mp/weapon_physcannon.cpp`, server side `CWeaponPhysCannon::ForceDrop`), `SelectItem/SelectLastItem` (`shared/baseplayer_shared.cpp` + `CHL2MP_Player` inherited from `hl2mp_player`).
-3. The default bind `cfg/config_default.cfg:39` already has `bind "g" "phys_swap"`; the user bind `bind "e" "+attack2;use weapon_physcannon;phys_swap;phys_swap"` needs no change. With `phys_swap` on the server the semantics match HL2DM exactly (press: switch away/back; release: `-attack2` replay → ForceDrop + SelectLastItem).
+3. The default bind `cfg/config_default.cfg:39` already has `bind "g" "phys_swap"`; the author's bind `bind "e" "+attack2;use weapon_physcannon;phys_swap;phys_swap"` is a **local custom bind (not a default)** — the macro itself needs no change, but each player must bind it themselves. With `phys_swap` on the server the semantics match HL2DM exactly (press: switch away/back; release: `-attack2` replay → ForceDrop + SelectLastItem).
 4. `cancelselect` sent from the server to the client (`engine->ClientCommand(edict, "cancelselect")`) works exactly as in HL2DM.
 5. Things to test:
    - Arena ships Mapbase prediction (`CPlayerPickupController` prediction, networked `m_hAttachedObject`). Server-side `SelectItem/SelectLastItem` changes the weapon exactly like HL2DM, but the client `MakeWeaponSelection` prediction path no longer takes part in that switch — check for a one-frame viewmodel/holding prediction hitch.
@@ -252,7 +254,7 @@ Differences from Option A: the drop is not an atomic ForceDrop (up to ~0.4–0.5
 | Item | HL2DM | Stock Arena | How to match HL2DM exactly |
 | --- | --- | --- | --- |
 | `hl2mp_allow_pickup` default | `0` (`server/hl2mp/hl2mp_player.cpp:407`) | `1` (`server/hl2mp/hl2mp_player.cpp:515`) | Change default back to `"0"` (or set it in server cfg) |
-| `CHL2MP_Player::PickupObject` | `if(!hl2mp_allow_pickup) return; return BaseClass::PickupObject(...)` (409–414) | When the physcannon is active: `pPhysgun->ForceAttachObject(pObject, pObject->WorldSpaceCenter()); return;` (517–532) | Restore HL2DM's original implementation (E/+use pickup feel follows) |
+| `CHL2MP_Player::PickupObject` | `if(!hl2mp_allow_pickup) return; return BaseClass::PickupObject(...)` (409–414) | When the physcannon is active: `pPhysgun->ForceAttachObject(pObject, pObject->WorldSpaceCenter()); return;` (517–532) | Restore HL2DM's original implementation (`+use` pickup feel follows; `+use` is not necessarily on E) |
 | `use` command | Server `SelectItem(args[1])`, no-op on the active weapon, no swap-back | Client `use <name> <should_swap_back>`, default 1, switches away when target is active | Move back to the server (`usecycle` does not depend on `use`; it only calls `cancelselect` + `MakeWeaponSelection`, so no conflict), or change client `use`'s `bSwapBack` default to 0 |
 | Spawn protection | None | `CRTBMP_Player::DisableSpawnProtection()` in `PrimaryAttack`/`SecondaryAttack` (`#ifdef RTBMP`) | Arena gameplay feature unrelated to gravity gun feel; conditionally disable if you want literal parity |
 | Mega physcannon (`MegaPhyscannonActive`) | Stubs (always false) | Full mega code, but `shared/hl2mp/hl2mp_gamerules.h:282` returns `false` → dead code in MP | No change needed |
@@ -265,7 +267,7 @@ Differences from Option A: the drop is not an atomic ForceDrop (up to ~0.4–0.5
 | --- | --- | --- | --- | --- |
 | `phys_swap` | server `client.cpp:1045`: ForceDrop + SelectLastItem / SelectItem | client `c_baseplayer.cpp:3643`: `use weapon_physcannon` | client `c_baseplayer.cpp:3670`: queue + release drop | server + remove client version |
 | Switching away while holding | `CanHolster` refuses (same on both sides) | same | same | same |
-| Release E to drop | `phys_swap` replay → `PhysCannonForceDrop` immediately | none (`use` same-weapon switch refused by `CanHolster`) | synthesized attack2 edges → `SecondaryAttack()` drop branch (up to ~0.4–0.5 s late) | identical to HL2DM |
+| Release the bound key to drop | `phys_swap` replay → `PhysCannonForceDrop` immediately | none (`use` same-weapon switch refused by `CanHolster`) | synthesized attack2 edges → `SecondaryAttack()` drop branch (up to ~0.4–0.5 s late) | identical to HL2DM |
 | `use <weapon>` on active weapon | no-op | switches to last weapon (swap-back default 1) | same as Arena | consider moving back to server `SelectItem` too |
 | `usecycle` | none | none | yes | optional |
 | Protocol / DT | — | — | unchanged | unchanged |

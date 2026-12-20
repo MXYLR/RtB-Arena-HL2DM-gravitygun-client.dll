@@ -48,14 +48,16 @@
 ./patches/rtba_deploy.sh revert   # 还原
 ```
 
-### 推荐键位（与 HL2DM 同样的宏）
+### 键位示例（与 HL2DM 同样的宏；非默认键位，需自行绑定）
+
+> 下面的 `bind "e"` / `bind "9"` 是**作者本机的自定义键位**，不是 Arena 或 HL2DM 的默认绑定；其它电脑上没有这条绑定，需要在控制台或 `autoexec.cfg` 里自己绑定。Arena 原版只在 `cfg/config_default.cfg:39` 绑了 `bind "g" "phys_swap"`。
 
 ```
 bind "e" "+attack2;use weapon_physcannon;phys_swap;phys_swap"
 bind "9" "+attack;use weapon_physcannon;phys_swap;phys_swap"
 ```
 
-`usecycle` 示例（从当前武器起向后找下一把已拥有、可部署的武器）：
+`usecycle` 示例（同样不是默认键位，按自己习惯绑定；从当前武器起向后找下一把已拥有、可部署的武器）：
 
 ```
 bind "MWHEELUP"   "usecycle weapon_crowbar weapon_physcannon"
@@ -113,7 +115,7 @@ bool RTBA_PhysCannonHolding( CBaseCombatWeapon *pWeapon )
 
 ### 行为效果与已知局限
 
-- 按住 E（或宏里的 `+attack2`）吸气/持物，**松开 E 即放下**；左键同宏（`+attack`）可做 HL2DM 式"抓取→左键发射→回切"。
+- 按住绑定的键（作者本机绑在 E，宏里是 `+attack2`）吸气/持物，**松开即放下**；左键同宏（`+attack`）可做 HL2DM 式"抓取→左键发射→回切"。
 - 回切那一帧抑制仍按着的 attack2，不会把刚放下的物体重新吸回来。
 - **与 HL2DM 不完全等价的点**（纯客户端方案的固有限制）：
   - `m_hAttachedObject` 是网络同步字段，持有判定有约 1 RTT 延迟；
@@ -221,7 +223,7 @@ CON_COMMAND( phys_swap, "quickly switch to gravgun" )
 
 由此产生 3 个可感知的差异：
 
-1. **没有 ForceDrop**：HL2DM 每次执行 `phys_swap` 且当前是重力枪时都会 `PhysCannonForceDrop()`——松开 E 时整条 bind 会以 `-attack2` 重放一遍，于是 `phys_swap` 在松键瞬间触发 ForceDrop + `SelectLastItem`，这就是"松开即放下"。Arena 的代理只是选武器；而 `CanHolster` 在持物时返回 false，`Holster` 也不会放，光靠切换命令放不下东西。
+1. **没有 ForceDrop**：HL2DM 每次执行 `phys_swap` 且当前是重力枪时都会 `PhysCannonForceDrop()`——松开绑定的键时整条 bind 会以 `-attack2` 重放一遍，于是 `phys_swap` 在松键瞬间触发 ForceDrop + `SelectLastItem`，这就是"松开即放下"。Arena 的代理只是选武器；而 `CanHolster` 在持物时返回 false，`Holster` 也不会放，光靠切换命令放不下东西。
 2. **`use` 语义不同**：HL2DM 的 `use <weapon>` 走 `SelectItem`，当前已是该武器时 `Weapon_ShouldSelectItem()`（`pWeapon != GetActiveWeapon()`）直接失败 → **no-op**。Arena 的 `use` 默认 `should_swap_back=1`，同武器时切到上一把。
 3. **客户端一次 usercmd 只能消化一个武器选择**：`CInput::MakeWeaponSelection` 只写一个 `m_hSelectedWeapon`，`CreateMove` 每帧取走一次；同一条 bind 里 `cancelselect; use A; use B` 的两三次选择会互相覆盖/折叠。HL2DM 的 `phys_swap;phys_swap` 是服务器按序执行两条命令，所以 HL2DM 的 yo-yo 切换（第一下切走、第二下切回触发 `Deploy()` 清锁）天然成立，而客户端代理要么只切一次，要么丢选择。
 
@@ -230,7 +232,7 @@ CON_COMMAND( phys_swap, "quickly switch to gravgun" )
 1. **删除** `game/client/c_baseplayer.cpp` 里的 `CON_COMMAND( phys_swap, "quickly switch to gravgun" )`（不删的话客户端会拦截同名命令，永远不会送到服务器）。
 2. 在 `game/server/hl2mp/hl2mp_player.cpp`（或任意编进 `server_hl2mp.vpc` 的 server TU，放在 `GAME_DLL` 区域即可）原样加入 HL2DM 的 `CC_Player_PhysSwap` + `ConCommand phys_swap`（代码如上）。
    - 需要的头/符号在 Arena server 里都已存在：`UTIL_GetCommandClient()`（`server/player.h` / `player.cpp`）、`PhysCannonForceDrop()`（`shared/hl2mp/weapon_physcannon.cpp`，服务器侧 `CWeaponPhysCannon::ForceDrop`）、`SelectItem/SelectLastItem`（`shared/baseplayer_shared.cpp` + `hl2mp_player` 继承的 `CHL2MP_Player`）。
-3. 默认键位 `cfg/config_default.cfg:39` 已有 `bind "g" "phys_swap"`；用户键位 `bind "e" "+attack2;use weapon_physcannon;phys_swap;phys_swap"` 不用改，此时 `phys_swap` 走服务器，语义与 HL2DM 完全一致（按下：切走/切回；松开：`-attack2` 重放 → ForceDrop + SelectLastItem）。
+3. 默认键位 `cfg/config_default.cfg:39` 已有 `bind "g" "phys_swap"`；作者的键位宏 `bind "e" "+attack2;use weapon_physcannon;phys_swap;phys_swap"` 是**本机自定义绑定（非默认）**，宏内容不用改、但每个玩家要自己绑定。此时 `phys_swap` 走服务器，语义与 HL2DM 完全一致（按下：切走/切回；松开：`-attack2` 重放 → ForceDrop + SelectLastItem）。
 4. `cancelselect` 服务器下发给客户端（`engine->ClientCommand(edict, "cancelselect")`）沿用 HL2DM 写法即可。
 5. 注意事项（需要实测的点）：
    - Arena 的服务器/客户端带 Mapbase 预测（`CPlayerPickupController` 预测、`m_hAttachedObject` 网络表）。服务器直接 `SelectItem/SelectLastItem` 改变武器与 HL2DM 相同，但客户端 `MakeWeaponSelection` 预测路径不再参与这次切换，观察 viewmodel/持物预测是否有一帧抖动。
@@ -252,7 +254,7 @@ CON_COMMAND( phys_swap, "quickly switch to gravgun" )
 | 项目 | HL2DM | Arena 原版 | 要完全一致怎么做 |
 | --- | --- | --- | --- |
 | `hl2mp_allow_pickup` 默认 | `0`（`server/hl2mp/hl2mp_player.cpp:407`） | `1`（`server/hl2mp/hl2mp_player.cpp:515`） | 默认改回 `"0"`（或服务器 cfg 设 0） |
-| `CHL2MP_Player::PickupObject` | `if(!hl2mp_allow_pickup) return; return BaseClass::PickupObject(...)`（409–414） | 物理枪激活时直接 `pPhysgun->ForceAttachObject(pObject, pObject->WorldSpaceCenter()); return;`（517–532） | 恢复 HL2DM 原版实现（E/+use 的拾取手感随之一致） |
+| `CHL2MP_Player::PickupObject` | `if(!hl2mp_allow_pickup) return; return BaseClass::PickupObject(...)`（409–414） | 物理枪激活时直接 `pPhysgun->ForceAttachObject(pObject, pObject->WorldSpaceCenter()); return;`（517–532） | 恢复 HL2DM 原版实现（`+use` 的拾取手感随之一致；`+use` 默认不一定在 E 键） |
 | `use` 命令 | 服务器 `SelectItem(args[1])`，同武器 no-op，无 swap-back | 客户端 `use <name> <should_swap_back>`，默认 1，同武器切走 | 迁回服务器端（`usecycle` 不依赖 `use`，只调 `cancelselect` + `MakeWeaponSelection`，不冲突），或把客户端 `use` 的 `bSwapBack` 默认改为 0 |
 | 出生保护 | 无 | `PrimaryAttack`/`SecondaryAttack` 里 `CRTBMP_Player::DisableSpawnProtection()`（`#ifdef RTBMP`） | 这是 Arena 玩法特性，与重力枪手感无关；要逐字 parity 可条件关闭 |
 | 超级重力枪 (`MegaPhyscannonActive`) | 桩（恒 false） | 完整 mega 代码，但 `shared/hl2mp/hl2mp_gamerules.h:282` 恒 `false` → 多人里是死代码 | 不需要动 |
@@ -265,7 +267,7 @@ CON_COMMAND( phys_swap, "quickly switch to gravgun" )
 | --- | --- | --- | --- | --- |
 | `phys_swap` | server `client.cpp:1045`：ForceDrop + SelectLastItem / SelectItem | client `c_baseplayer.cpp:3643`：`use weapon_physcannon` | client `c_baseplayer.cpp:3670`：队列 + 释放放下 | server + 删 client 版本 |
 | 持物切走 | `CanHolster` 拒绝（两边一致） | 同左 | 同左 | 同左 |
-| 松开 E 放下 | `phys_swap` 重放 → `PhysCannonForceDrop` 立即 | 无（`use` 同武器切走被 `CanHolster` 拒） | 合成 attack2 按沿 → `SecondaryAttack()` 放下分支（最多晚 ~0.4–0.5 s） | 与 HL2DM 相同 |
+| 松开绑定的键放下 | `phys_swap` 重放 → `PhysCannonForceDrop` 立即 | 无（`use` 同武器切走被 `CanHolster` 拒） | 合成 attack2 按沿 → `SecondaryAttack()` 放下分支（最多晚 ~0.4–0.5 s） | 与 HL2DM 相同 |
 | `use <weapon>` 同武器 | no-op | 切到上一把（swap-back 默认 1） | 同 Arena | 建议一并迁回服务器 `SelectItem` |
 | `usecycle` | 无 | 无 | 有 | 可选保留 |
 | 协议/DT | — | — | 无变化 | 无变化 |
