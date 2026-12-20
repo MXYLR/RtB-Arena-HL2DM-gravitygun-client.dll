@@ -1,5 +1,7 @@
 # RtB: Arena HL2DM gravitygun client.dll
 
+**简体中文** | [English](README_EN.md)
+
 把 **Half-Life 2: Deathmatch** 的重力枪手感搬回 **Raising The Bar: Arena** 的客户端补丁。
 
 - 只改 `client.dll`：不改协议、不加网络字段，**原版（发布版）`server.dll` 可直接使用**。
@@ -25,6 +27,7 @@
 | `patches/texttoarray.py` | 构建辅助：RtB Arena 源码发布包缺 `src/devtools/bin/texttoarray.py`，编译前补进去 |
 | `docs/hl2dm_vs_arena_physcannon.diff` | 原版 HL2DM → Arena 原版 `weapon_physcannon.cpp` 全量 diff（+1780/−297，参考用） |
 | `docs/hl2dm_vs_arena_physcannon.h.diff` | 同上头文件 diff（+88/−4） |
+| `README.md` / `README_EN.md` | 中文 / 英文说明（顶部互相链接） |
 | `LICENSE` | Source 1 SDK License（上游 `src-repo/LICENSE` 原样拷贝） |
 
 > `src/` 下只是**被修改的 3 个文件**的完整快照（相对 `RaisingTheBarArena` 源码树的路径）。完整源码树是 RtB: Arena 的公开源码 `rtbr-open-source-release`，本仓库不重复分发。
@@ -218,16 +221,15 @@ CON_COMMAND( phys_swap, "quickly switch to gravgun" )
 
 由此产生 3 个可感知的差异：
 
-1. **没有 ForceDrop**：HL2DM 每次执行 `phys_swap` 且当前是重力枪时都会 `PhysCannonForceDrop()`——按住 E 时引擎反复/逐帧执行 bind，**松开 E 时整条 bind 会以 `-attack2` 重放一遍**，于是 `phys_swap` 在松键瞬间触发 ForceDrop + `SelectLastItem`，这就是"松开即放下"。Arena 的代理只是选武器；而 `CanHolster` 在持物时返回 false，`Holster` 也不会放，光靠切换命令放不下东西。
+1. **没有 ForceDrop**：HL2DM 每次执行 `phys_swap` 且当前是重力枪时都会 `PhysCannonForceDrop()`——松开 E 时整条 bind 会以 `-attack2` 重放一遍，于是 `phys_swap` 在松键瞬间触发 ForceDrop + `SelectLastItem`，这就是"松开即放下"。Arena 的代理只是选武器；而 `CanHolster` 在持物时返回 false，`Holster` 也不会放，光靠切换命令放不下东西。
 2. **`use` 语义不同**：HL2DM 的 `use <weapon>` 走 `SelectItem`，当前已是该武器时 `Weapon_ShouldSelectItem()`（`pWeapon != GetActiveWeapon()`）直接失败 → **no-op**。Arena 的 `use` 默认 `should_swap_back=1`，同武器时切到上一把。
 3. **客户端一次 usercmd 只能消化一个武器选择**：`CInput::MakeWeaponSelection` 只写一个 `m_hSelectedWeapon`，`CreateMove` 每帧取走一次；同一条 bind 里 `cancelselect; use A; use B` 的两三次选择会互相覆盖/折叠。HL2DM 的 `phys_swap;phys_swap` 是服务器按序执行两条命令，所以 HL2DM 的 yo-yo 切换（第一下切走、第二下切回触发 `Deploy()` 清锁）天然成立，而客户端代理要么只切一次，要么丢选择。
 
 ### 2. 方案 A（推荐合并进上游）：把 `phys_swap` 按 HL2DM 原样放回服务器端
 
 1. **删除** `game/client/c_baseplayer.cpp` 里的 `CON_COMMAND( phys_swap, "quickly switch to gravgun" )`（不删的话客户端会拦截同名命令，永远不会送到服务器）。
-2. 在 `game/server/hl2mp/hl2mp_player.cpp`（或任意编进 `server_hl2mp.vpc` 的 server TU，放在 `#ifdef HL2MP`/`#ifdef HL2_DLL` 之外的 `GAME_DLL` 区域即可）原样加入 HL2DM 的 `CC_Player_PhysSwap` + `ConCommand phys_swap`（代码如上）。
+2. 在 `game/server/hl2mp/hl2mp_player.cpp`（或任意编进 `server_hl2mp.vpc` 的 server TU，放在 `GAME_DLL` 区域即可）原样加入 HL2DM 的 `CC_Player_PhysSwap` + `ConCommand phys_swap`（代码如上）。
    - 需要的头/符号在 Arena server 里都已存在：`UTIL_GetCommandClient()`（`server/player.h` / `player.cpp`）、`PhysCannonForceDrop()`（`shared/hl2mp/weapon_physcannon.cpp`，服务器侧 `CWeaponPhysCannon::ForceDrop`）、`SelectItem/SelectLastItem`（`shared/baseplayer_shared.cpp` + `hl2mp_player` 继承的 `CHL2MP_Player`）。
-   - `PhysCannonForceDrop` 已是全局函数并导出给 server（`weapon_physcannon.cpp` 文件尾部实现与 HL2DM 相同），不需要额外包装。
 3. 默认键位 `cfg/config_default.cfg:39` 已有 `bind "g" "phys_swap"`；用户键位 `bind "e" "+attack2;use weapon_physcannon;phys_swap;phys_swap"` 不用改，此时 `phys_swap` 走服务器，语义与 HL2DM 完全一致（按下：切走/切回；松开：`-attack2` 重放 → ForceDrop + SelectLastItem）。
 4. `cancelselect` 服务器下发给客户端（`engine->ClientCommand(edict, "cancelselect")`）沿用 HL2DM 写法即可。
 5. 注意事项（需要实测的点）：
@@ -251,7 +253,7 @@ CON_COMMAND( phys_swap, "quickly switch to gravgun" )
 | --- | --- | --- | --- |
 | `hl2mp_allow_pickup` 默认 | `0`（`server/hl2mp/hl2mp_player.cpp:407`） | `1`（`server/hl2mp/hl2mp_player.cpp:515`） | 默认改回 `"0"`（或服务器 cfg 设 0） |
 | `CHL2MP_Player::PickupObject` | `if(!hl2mp_allow_pickup) return; return BaseClass::PickupObject(...)`（409–414） | 物理枪激活时直接 `pPhysgun->ForceAttachObject(pObject, pObject->WorldSpaceCenter()); return;`（517–532） | 恢复 HL2DM 原版实现（E/+use 的拾取手感随之一致） |
-| `use` 命令 | 服务器 `SelectItem(args[1])`，同武器 no-op，无 swap-back | 客户端 `use <name> <should_swap_back>`，默认 1，同武器切走 | 迁回服务器端（注意会与客户端 `usecycle` 内部使用的 `ClientCmd_Unrestricted("cancelselect") + MakeWeaponSelection` 不冲突——`usecycle` 不用 `use`），或把客户端 `use` 的 `bSwapBack` 默认改为 0 |
+| `use` 命令 | 服务器 `SelectItem(args[1])`，同武器 no-op，无 swap-back | 客户端 `use <name> <should_swap_back>`，默认 1，同武器切走 | 迁回服务器端（`usecycle` 不依赖 `use`，只调 `cancelselect` + `MakeWeaponSelection`，不冲突），或把客户端 `use` 的 `bSwapBack` 默认改为 0 |
 | 出生保护 | 无 | `PrimaryAttack`/`SecondaryAttack` 里 `CRTBMP_Player::DisableSpawnProtection()`（`#ifdef RTBMP`） | 这是 Arena 玩法特性，与重力枪手感无关；要逐字 parity 可条件关闭 |
 | 超级重力枪 (`MegaPhyscannonActive`) | 桩（恒 false） | 完整 mega 代码，但 `shared/hl2mp/hl2mp_gamerules.h:282` 恒 `false` → 多人里是死代码 | 不需要动 |
 | 客户端特效 | HL2DM sprite/beam 代码 | 改写为粒子（`ClientThink` / `StartParticles` 等）；纯视觉 | 不影响手感 |
@@ -270,20 +272,7 @@ CON_COMMAND( phys_swap, "quickly switch to gravgun" )
 
 ---
 
-## For upstream developers (English summary)
-
-**Why Arena's gravity gun doesn't feel like HL2DM — and how to make it identical.**
-
-The shared `weapon_physcannon.cpp` in Arena is byte-identical to HL2DM for every function that defines the feel (`Deploy`, `CanHolster`, `Holster`, `SecondaryAttack`, `PhysCannonForceDrop`). The difference is the **command layer**:
-
-- HL2DM registers `phys_swap` **on the server** (`game/server/client.cpp:1045`, `ConCommand` at `:1072`): it sends `cancelselect` to the client and then either calls `PhysCannonForceDrop(pWeapon, NULL); SelectLastItem();` (when the physcannon is active) or `SelectItem("weapon_physcannon")`. Because the engine re-runs the whole bind with `+` turned into `-` on key release, `phys_swap` fires again on release → ForceDrop → "hold to grab, release to drop". HL2DM's `use` (`:1108/:1116`) is simply `SelectItem(args[1])`, so `use` on the already-active weapon is a no-op.
-- Arena registers both **on the client** (`game/client/c_baseplayer.cpp:3643` and `:3649`). `phys_swap` is just `ClientCmd_Unrestricted("use weapon_physcannon")`; `use` defaults to `should_swap_back=1` (same weapon → select last). There is no ForceDrop, `CanHolster()` refuses to switch away while holding, and `CInput::MakeWeaponSelection` latches only **one** selection per usercmd (`in_main.cpp`), so multi-select binds collapse.
-
-**Recommended upstream fix (exact HL2DM feel):** delete the client `CON_COMMAND(phys_swap)` and add HL2DM's `CC_Player_PhysSwap` + `ConCommand phys_swap` to the server (it compiles into `server_hl2mp.vpc` as-is; `UTIL_GetCommandClient`, `PhysCannonForceDrop`, `SelectItem/SelectLastItem` all exist in Arena). Optionally also move `use` back to the server or make client `use` no-op on the active weapon; if you want exact pickup behaviour, restore `hl2mp_allow_pickup` default to `0` and `CHL2MP_Player::PickupObject` to HL2DM's plain `BaseClass::PickupObject` call (Arena currently defaults it to `1` and force-attaches via `ForceAttachObject` when the physcannon is active). Watch for prediction hitches from the networked `m_hAttachedObject`/`CPlayerPickupController` path and test.
-
-**Client-only alternative (this repo, no `server.dll` change):** `patches/rtba_physswap_queue_patch.py` rewrites `phys_swap` on the client, queues `[last, cannon]` across usercmds in `in_main.cpp::CreateMove`, synthesizes `IN_ATTACK2` press edges to drive the server's own drop branch on key release, and suppresses `IN_ATTACK2` on the switch-back frame so a dropped object isn't re-grabbed. `patches/rtba_usecycle_patch.py` adds `usecycle`. It approximates HL2DM (release-drop lands up to ~0.4–0.5 s late because `m_flNextSecondaryAttack` has a 0.5 s lock after a grab and `m_hAttachedObject` is networked), requires no protocol changes, and works against the stock `server.dll`.
-
----
+English version: [README_EN.md](README_EN.md)
 
 ## 许可
 
